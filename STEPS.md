@@ -1128,10 +1128,39 @@ $env:PGOPTIONS = '-c search_path=test'; psql -U postgres -f schema.sql; Remove-I
 $env:DATABASE_URL = 'postgresql://postgres@localhost:5432/postgres'; python -m pytest -q
 ```
 
+## 30. Bulk deletes, and removing a reflection
+
+`delete_readings` is the same shape as `bulk_edit_reflections`, for cleaning up test readings
+without opening Supabase.
+
+- **Preview, approve, delete.** With `dry_run`, the tool returns the whole readings that would go
+  (date, spread, cards with names, reflection), not just ids, so I approve what I can read. Then
+  Claude sends the same ids without `dry_run`.
+- **All or nothing.** One transaction. If any id isn't one of my readings, nothing is deleted and
+  the error lists which ids. Someone else's reading counts as "no such reading", as everywhere else.
+- **Cascades.** `on delete cascade` in `schema.sql` takes each reading's cards and entries with it,
+  so deleting a reading is one `delete` statement.
+- **Locked like the edits.** `for update` on the readings between the check and the delete.
+- **No `current` check.** An edit replaces text, so it checks the text it expects to replace. A
+  delete removes the whole reading, and the preview already showed what it holds.
+- **`add_names`.** The few lines that put card and position names next to the ids moved out of
+  `readings_for` into their own function, because the delete preview needs them too.
+
+**Removing a reflection.** A test reflection can sit on a real reading (the Two of Swords one did),
+so deleting the reading would take real data with it. Now `bulk_edit_reflections` with
+`reflection: ''` deletes the entry row instead of saving an empty one. A reading with no reflection
+then looks the same as one saved without any: no entry at all.
+
+**Tests: 6 new, 59 pass.** Removing a reflection; the delete preview deletes nothing; deleting takes
+the cards and entries and leaves the rest; one bad id stops the batch; someone else's reading stops
+it; duplicates and an empty list are errors.
+
+One thing learned: `monkeypatch.undo()` undoes every patch in the test, the `empty_journal`
+fixture's switch to the `test` schema included. To check the database after pretending to be
+someone else, query it directly instead.
+
 ## Next
 
-- `delete_readings`: the same preview, approve and all-or-nothing shape, for cleaning up test
-  readings without opening Supabase
 - Journal: sort and group (newest or oldest first, by day or month), and filter by spread or by a
   card ("every reading with the Moon")
 - New symbols for things spots show but no symbol names (field, branch, snail, beach), so the

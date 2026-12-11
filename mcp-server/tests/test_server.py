@@ -6,6 +6,7 @@ from typing import get_args
 import pytest
 from mcp import Client, MCPError
 
+import journal
 from server import ART_DIR, CARDS, SYMBOLS, WAITE, Facing, Pose, mcp, rng
 
 
@@ -410,3 +411,75 @@ def test_bulk_edit_bad_input(empty_journal):
     assert 'More than once: ' + reading in call('bulk_edit_reflections', {'edits': twice}).content[0].text
     assert call('bulk_edit_reflections', {'edits': []}).is_error
     assert tools['bulk_edit_reflections'].annotations.destructive_hint
+
+
+# An empty reflection removes it: the reading is left with no entry, the way save_reading leaves one with none.
+def test_bulk_edit_empty_removes_the_reflection(empty_journal):
+    reading = save_moon('TEST, safe to delete.')
+
+    result = call_json('bulk_edit_reflections', {'edits': [{'reading_id': reading, 'current': 'TEST, safe to delete.', 'reflection': ''}]})
+
+    assert result['changed'] == [reading]
+    assert call_json('get_readings', {})[0]['entries'] == []
+
+
+# dry_run shows the whole readings that would go, so the user approves what they can read, and deletes nothing.
+def test_delete_dry_run_deletes_nothing(empty_journal):
+    first = save_moon('TEST one.')
+    save_moon('Keep me.')
+
+    preview = call_json('delete_readings', {'reading_ids': [first], 'dry_run': True})
+
+    assert preview['deleted'] is False
+    assert [r['id'] for r in preview['readings']] == [first]
+    assert preview['readings'][0]['cards'][0]['card'] == 'The Moon'
+    assert preview['readings'][0]['entries'][0]['body'] == 'TEST one.'
+    assert len(call_json('get_readings', {})) == 2
+
+
+# Without dry_run the readings go, with their cards and entries, and the rest stay.
+def test_delete_removes_only_those(empty_journal):
+    first = save_moon('TEST one.')
+    second = save_moon('TEST two.')
+    keep = save_moon('Keep me.')
+
+    result = call_json('delete_readings', {'reading_ids': [first, second]})
+
+    assert result == {'deleted': [first, second]}
+    assert [r['id'] for r in call_json('get_readings', {})] == [keep]
+    with journal.connect() as conn:
+        assert conn.execute('select count(*) as n from entries').fetchone()['n'] == 1
+        assert conn.execute('select count(*) as n from reading_cards').fetchone()['n'] == 1
+
+
+# One id that isn't a reading stops the whole batch: the good id beside it isn't deleted either.
+def test_delete_is_all_or_nothing(empty_journal):
+    mine = save_moon('TEST one.')
+
+    result = call('delete_readings', {'reading_ids': [mine, 'not-a-uuid']})
+
+    assert result.is_error
+    assert 'Nothing was deleted. No reading with these ids in this journal: not-a-uuid' in result.content[0].text
+    assert [r['id'] for r in call_json('get_readings', {})] == [mine]
+
+
+# Someone else's reading is "no such reading", the same as edit_reflection.
+def test_delete_only_your_own(empty_journal, monkeypatch):
+    mine = save_moon('Keep me.')
+    monkeypatch.setattr('server.current_user', lambda: 'someone-else')
+
+    result = call('delete_readings', {'reading_ids': [mine]})
+
+    assert result.is_error
+    assert mine in result.content[0].text
+    with journal.connect() as conn:
+        assert conn.execute('select count(*) as n from readings').fetchone()['n'] == 1
+
+
+def test_delete_bad_input(empty_journal):
+    reading = save_moon()
+    tools = {tool.name: tool for tool in ask(lambda client: client.list_tools()).tools}
+
+    assert 'More than once: ' + reading in call('delete_readings', {'reading_ids': [reading, reading]}).content[0].text
+    assert call('delete_readings', {'reading_ids': []}).is_error
+    assert tools['delete_readings'].annotations.destructive_hint

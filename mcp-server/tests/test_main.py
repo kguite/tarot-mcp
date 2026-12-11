@@ -101,6 +101,13 @@ def test_rest_journal_needs_a_valid_token(client, empty_journal, login):
         assert client.post('/readings', headers=headers, json=MOON).status_code == 401
 
 
+# Claude's login names the /mcp address as the API, so a token for it must pass too.
+def test_a_token_for_the_mcp_address_passes(login):
+    token = login('alice', audience=auth.MCP_AUDIENCE)['Authorization'].removeprefix('Bearer ')
+
+    assert auth.verify(token)['sub'] == 'alice'
+
+
 # Each person sees only their own readings, and can't change someone else's.
 def test_rest_journals_are_separate(client, empty_journal, login):
     alices = client.post('/readings', headers=login('alice'), json=MOON).json()

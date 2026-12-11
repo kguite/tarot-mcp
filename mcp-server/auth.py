@@ -15,6 +15,10 @@ from mcp.server.auth.provider import AccessToken
 AUTH0_ISSUER = os.getenv('AUTH0_ISSUER', 'https://dev-khp3k0qx6qktdf5u.us.auth0.com/')
 AUTH0_AUDIENCE = os.getenv('AUTH0_AUDIENCE', 'https://tarot-api-5c7k.onrender.com')
 
+# Claude asks Auth0 for a token for the address it connected to, /mcp included, so that is a second
+# API in Auth0 (an identifier can't be renamed). The app's tokens name the first; Claude's, this one.
+MCP_AUDIENCE = os.getenv('MCP_AUDIENCE', AUTH0_AUDIENCE + '/mcp')
+
 # Locally over stdio (Claude Code on your laptop) there is no login, so readings belong to this id.
 LOCAL_USER = os.getenv('TAROT_USER', 'local')
 
@@ -35,7 +39,7 @@ def verify(token: str) -> dict:
     """The token's claims if it passes; AccessDenied if not."""
     try:
         key = jwks_client.get_signing_key_from_jwt(token)
-        return jwt.decode(token, key.key, algorithms=['RS256'], audience=AUTH0_AUDIENCE, issuer=AUTH0_ISSUER)
+        return jwt.decode(token, key.key, algorithms=['RS256'], audience=[AUTH0_AUDIENCE, MCP_AUDIENCE], issuer=AUTH0_ISSUER)
     except jwt.PyJWTError as error:
         raise AccessDenied(str(error)) from error
 

@@ -77,6 +77,7 @@ def set_reflections(user_id, edits, dry_run=False):
 
     Returns (problems, changes). problems: (reading_id, reason). changes: (reading_id, before, after)
     for each edit whose text really changes; the rest are left alone, updated_at included.
+    An empty body removes the reflection: a reading with none has no entry row, as save_reading does.
     """
     ids = [reading_id for reading_id, _, _ in edits]
     with connect() as conn:
@@ -112,14 +113,49 @@ def set_reflections(user_id, edits, dry_run=False):
         if problems or dry_run:
             return problems, changes
 
+        writes = []
+        removals = []
+        for reading_id, _, after in changes:
+            if after == '':
+                removals.append(reading_id)
+            else:
+                writes.append((reading_id, after))
+
         # The same upsert as set_reflection. If any of these fails, the with-block rolls all of them back.
         conn.cursor().executemany(
             """insert into entries (reading_id, type, body) values (%s, 'interpretation', %s)
                on conflict (reading_id) where type = 'interpretation'
                do update set body = excluded.body, updated_at = now()""",
-            [(reading_id, after) for reading_id, _, after in changes],
+            writes,
+        )
+        conn.execute(
+            "delete from entries where reading_id::text = any(%s) and type = 'interpretation'",
+            (removals,),
         )
     return problems, changes
+
+
+def delete_readings(user_id, reading_ids, dry_run=False):
+    """Delete several readings in one transaction, with their cards and entries: all of them, or none.
+
+    If any id isn't one of this user's readings, nothing is deleted. With dry_run, nothing is deleted.
+    Returns the ids that aren't this user's readings.
+    """
+    with connect() as conn:
+        # Locked, like set_reflections, so nothing changes them between the check and the delete.
+        owned = conn.execute(
+            'select id::text as id from readings where id::text = any(%s) and user_id = %s for update',
+            (reading_ids, user_id),
+        ).fetchall()
+        owned_ids = {r['id'] for r in owned}
+        missing = [i for i in reading_ids if i not in owned_ids]
+
+        if missing or dry_run:
+            return missing
+
+        # "on delete cascade" in schema.sql takes each reading's cards and entries with it.
+        conn.execute('delete from readings where id::text = any(%s) and user_id = %s', (reading_ids, user_id))
+    return missing
 
 
 def all_readings(user_id):

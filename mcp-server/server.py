@@ -248,13 +248,17 @@ def readings_for(user, card_id=None, spread_id=None, since=None, until=None):
         and (since is None or r['created_at'][:10] >= since.isoformat())
         and (until is None or r['created_at'][:10] <= until.isoformat())
     ]
-    # Names alongside the ids, so Claude can talk about a reading without a get_card call per card.
+    add_names(readings)
+    return json.dumps(readings, indent=2)
+
+
+def add_names(readings):
+    """Names alongside the ids, so Claude can talk about a reading without a get_card call per card."""
     for r in readings:
         positions = by_id(SPREADS, r['spread_id'])['positions']
         for c in r['cards']:
             c['position_name'] = positions[c['position']]['name']
             c['card'] = by_id(CARDS, c['card_id'])['name']
-    return json.dumps(readings, indent=2)
 
 
 @mcp.tool(structured_output=False)
@@ -298,7 +302,7 @@ def edit_reflection(
 class ReflectionEdit(BaseModel):
     reading_id: str = Field(description="The reading's id, from get_readings")
     current: str = Field(description="The reflection exactly as get_readings showed it, or '' if the reading had none. If it has changed since, nothing is saved.")
-    reflection: str = Field(description="The whole new reflection, in the user's own words. It replaces the old one.")
+    reflection: str = Field(description="The whole new reflection, in the user's own words. It replaces the old one. '' removes the reflection.")
 
 
 # The bulk version of edit_reflection, with two safety catches edit_reflection doesn't have:
@@ -337,6 +341,34 @@ def bulk_edit_for(user, edits, dry_run=False):
             'unchanged': unchanged_ids,
         }, indent=2)
     return json.dumps({'saved': True, 'changed': changed_ids, 'unchanged': unchanged_ids}, indent=2)
+
+
+# The same shape as bulk_edit_reflections: dry_run shows what would go, the user approves, then one
+# transaction deletes them all or none. The dry run returns the whole readings, not just ids, so the
+# user approves what they can read: the date, the cards and what they wrote.
+@mcp.tool(structured_output=False, annotations=ToolAnnotations(destructive_hint=True))
+def delete_readings(
+    reading_ids: Annotated[list[str], Field(min_length=1, max_length=100, description='The ids of the readings to delete, from get_readings, each once')],
+    dry_run: Annotated[bool, Field(description='Check every id and return the readings that would be deleted, deleting nothing. Show the user that list and wait for their yes before sending the same ids without dry_run.')] = False,
+) -> str:
+    """Delete several saved readings from the user's journal, with their cards and reflections, all or nothing: if any id is not one of the user's readings, nothing is deleted and the error says which. This can't be undone. Run it with dry_run first and get the user's approval."""
+    return delete_for(current_user(), reading_ids, dry_run)
+
+
+def delete_for(user, reading_ids, dry_run=False):
+    duplicates = sorted({i for i in reading_ids if reading_ids.count(i) > 1})
+    if duplicates:
+        raise ToolError(f"Each reading can be deleted once per call. More than once: {', '.join(duplicates)}")
+
+    missing = journal.delete_readings(user, reading_ids, dry_run)
+    if missing:
+        raise ToolError(f"Nothing was deleted. No reading with these ids in this journal: {', '.join(missing)}")
+
+    if dry_run:
+        readings = [r for r in journal.all_readings(user) if r['id'] in reading_ids]
+        add_names(readings)
+        return json.dumps({'dry_run': True, 'deleted': False, 'readings': readings}, indent=2)
+    return json.dumps({'deleted': reading_ids}, indent=2)
 
 
 # A resource is reading material the person (or app) attaches. Claude reads it; nothing runs.

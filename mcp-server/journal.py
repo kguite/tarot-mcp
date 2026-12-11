@@ -68,6 +68,60 @@ def set_reflection(user_id, reading_id, body):
     return True
 
 
+def set_reflections(user_id, edits, dry_run=False):
+    """Change several reflections in one transaction: all of them, or none.
+
+    edits: (reading_id, current, body). current is the reflection as it was read, '' for none.
+    If any reading isn't this user's, or its reflection is no longer `current`, nothing is saved.
+    With dry_run, everything is checked and nothing is saved.
+
+    Returns (problems, changes). problems: (reading_id, reason). changes: (reading_id, before, after)
+    for each edit whose text really changes; the rest are left alone, updated_at included.
+    """
+    ids = [reading_id for reading_id, _, _ in edits]
+    with connect() as conn:
+        # "for update" locks these rows until the transaction ends, so nothing else (the app, or
+        # edit_reflection) can change a reflection between our check and our write. Locking the
+        # readings also holds back a first reflection being added to one, since that insert has to
+        # check its reading exists.
+        owned = conn.execute(
+            'select id::text as id from readings where id::text = any(%s) and user_id = %s for update',
+            (ids, user_id),
+        ).fetchall()
+        owned_ids = {r['id'] for r in owned}
+        entries = conn.execute(
+            "select reading_id::text as reading_id, body from entries"
+            " where reading_id::text = any(%s) and type = 'interpretation' for update",
+            (ids,),
+        ).fetchall()
+        bodies = {e['reading_id']: e['body'] for e in entries}
+
+        problems = []
+        changes = []
+        for reading_id, current, body in edits:
+            if reading_id not in owned_ids:
+                problems.append((reading_id, 'no reading with this id in this journal'))
+                continue
+            before = bodies.get(reading_id, '')
+            if before != current:
+                problems.append((reading_id, f'changed since it was read; it now says {before!r}'))
+            elif body != before:
+                changes.append((reading_id, before, body))
+
+        # Leaving the with-block here commits a transaction that wrote nothing, and frees the locks.
+        if problems or dry_run:
+            return problems, changes
+
+        # The same upsert as set_reflection. If any of these fails, the with-block rolls all of them back.
+        conn.cursor().executemany(
+            """insert into entries (reading_id, type, body) values (%s, 'interpretation', %s)
+               on conflict (reading_id) where type = 'interpretation'
+               do update set body = excluded.body, updated_at = now()""",
+            [(reading_id, after) for reading_id, _, after in changes],
+        )
+    return problems, changes
+
+
 def all_readings(user_id):
     """The user's readings with their cards and entries, newest first."""
     with connect() as conn:

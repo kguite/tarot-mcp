@@ -295,6 +295,50 @@ def edit_reflection(
     return json.dumps({'id': reading_id, 'saved': True})
 
 
+class ReflectionEdit(BaseModel):
+    reading_id: str = Field(description="The reading's id, from get_readings")
+    current: str = Field(description="The reflection exactly as get_readings showed it, or '' if the reading had none. If it has changed since, nothing is saved.")
+    reflection: str = Field(description="The whole new reflection, in the user's own words. It replaces the old one.")
+
+
+# The bulk version of edit_reflection, with two safety catches edit_reflection doesn't have:
+# - all or nothing: one transaction, so a failure never leaves half the edits saved.
+# - current: each edit says what it expects to replace, so a change made in the app after
+#   get_readings is never silently overwritten.
+# dry_run is the approval step: Claude shows the before and after, the user says yes, Claude sends
+# the same edits again without it. Not idempotent: once saved, the same edits fail their check.
+@mcp.tool(structured_output=False, annotations=ToolAnnotations(destructive_hint=True))
+def bulk_edit_reflections(
+    edits: Annotated[list[ReflectionEdit], Field(min_length=1, max_length=100, description='One edit per reading, each reading once')],
+    dry_run: Annotated[bool, Field(description='Check every edit and return each before and after, saving nothing. Show the user that list and wait for their yes before sending the same edits without dry_run.')] = False,
+) -> str:
+    """Replace the reflections on several saved readings at once, all or nothing: if any reading is missing or its reflection has changed since get_readings, nothing is saved and the error says which. Edits that would not change the text are left alone. Run it with dry_run first and get the user's approval."""
+    return bulk_edit_for(current_user(), edits, dry_run)
+
+
+def bulk_edit_for(user, edits, dry_run=False):
+    ids = [e.reading_id for e in edits]
+    duplicates = sorted({i for i in ids if ids.count(i) > 1})
+    if duplicates:
+        raise ToolError(f"Each reading can be edited once per call. More than once: {', '.join(duplicates)}")
+
+    problems, changes = journal.set_reflections(user, [(e.reading_id, e.current, e.reflection) for e in edits], dry_run)
+    if problems:
+        lines = '\n'.join(f'- {reading_id}: {reason}' for reading_id, reason in problems)
+        raise ToolError(f'Nothing was saved. Fix these and try again, after get_readings if a reflection changed:\n{lines}')
+
+    changed_ids = [reading_id for reading_id, _, _ in changes]
+    unchanged_ids = [i for i in ids if i not in changed_ids]
+    if dry_run:
+        return json.dumps({
+            'dry_run': True,
+            'saved': False,
+            'changes': [{'reading_id': reading_id, 'before': before, 'after': after} for reading_id, before, after in changes],
+            'unchanged': unchanged_ids,
+        }, indent=2)
+    return json.dumps({'saved': True, 'changed': changed_ids, 'unchanged': unchanged_ids}, indent=2)
+
+
 # A resource is reading material the person (or app) attaches. Claude reads it; nothing runs.
 # {id} makes this a template: one resource per card, read by URI like tarot://waite/moon.
 @mcp.resource('tarot://waite/{id}', mime_type='text/plain')

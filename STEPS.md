@@ -1087,8 +1087,51 @@ found".
 - **A connector loads when a session starts**, so a Claude Code session opened before connecting
   doesn't see it.
 
+## 29. Bulk edits: preview, approve, then all or nothing
+
+Tagging every Moon reading through `edit_reflection` took one call per reading, and showed three
+problems: a failure halfway would leave some edits saved and some not, each call had to send the
+whole old text back, and an edit made in the app between reading and writing would be overwritten
+without anyone noticing. `bulk_edit_reflections` fixes all three.
+
+- **Preview, approve, save.** With `dry_run`, the tool checks every edit and returns each before and
+  after without saving. Claude shows that list, I say yes (or change it), and Claude sends the same
+  edits without `dry_run`.
+- **All or nothing.** `journal.set_reflections` does every write in one transaction. If any check
+  fails, or any write fails, nothing is saved. No Postgres function or `supabase.rpc` is needed:
+  the server talks to Postgres directly through psycopg, and `with connect()` already commits at the
+  end or rolls everything back on an error.
+- **`current` on each edit.** Each edit carries the reflection as `get_readings` showed it (`''` for
+  none). If the text in the database is different now, the whole batch stops and the error shows
+  what it says now. Why the text and not `updated_at`: a reading's first reflection is inserted with
+  `updated_at` still null, so `updated_at` can't tell "no reflection" from "one written a second
+  ago". The text can.
+- **Locks.** `for update` locks the readings and their entries until the transaction ends, so
+  nothing can slip in between the check and the write. Locking the reading also holds back a first
+  reflection being added to it, because that insert checks its reading exists.
+- **Unchanged edits are skipped.** If the new text is the same as the old, nothing is written, so
+  `updated_at` stays as it was. The tag-and-undo test left `updated_at` set on every reading; this
+  avoids that for edits that change nothing.
+- **Not marked idempotent.** Sending the same batch twice fails the second time, because `current`
+  no longer matches. That is on purpose.
+- **Tests: 5 new, 53 pass.** Preview saves nothing; saving skips unchanged edits; one changed reading
+  stops the batch; someone else's reading stops it; duplicates and an empty list are errors.
+
+Running the journal tests without Supabase: a local Postgres with `schema.sql` loaded twice, once
+in `public` and once in a `test` schema, then `DATABASE_URL` pointed at it. On Windows, from
+`mcp-server` with Postgres installed:
+
+```powershell
+psql -U postgres -f schema.sql
+psql -U postgres -c "create schema test"
+$env:PGOPTIONS = '-c search_path=test'; psql -U postgres -f schema.sql; Remove-Item Env:PGOPTIONS
+$env:DATABASE_URL = 'postgresql://postgres@localhost:5432/postgres'; python -m pytest -q
+```
+
 ## Next
 
+- `delete_readings`: the same preview, approve and all-or-nothing shape, for cleaning up test
+  readings without opening Supabase
 - Journal: sort and group (newest or oldest first, by day or month), and filter by spread or by a
   card ("every reading with the Moon")
 - New symbols for things spots show but no symbol names (field, branch, snail, beach), so the

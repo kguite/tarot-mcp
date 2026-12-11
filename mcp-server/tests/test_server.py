@@ -327,3 +327,86 @@ def test_save_reading_bad_input(empty_journal):
     assert "No card with id 'the-moon'" in call('save_reading', {'spread_id': 'single', 'cards': [{'card_id': 'the-moon'}]}).content[0].text
     assert "No card with id 'the-moon'" in call('get_readings', {'card_id': 'the-moon'}).content[0].text
     assert call_json('get_readings', {}) == []
+
+
+def save_moon(reflection=''):
+    return call_json('save_reading', {'spread_id': 'single', 'cards': [{'card_id': 'moon'}], 'reflection': reflection})['id']
+
+
+# dry_run is the approval step: it shows each before and after and saves nothing.
+def test_bulk_edit_dry_run_saves_nothing(empty_journal):
+    first = save_moon('Foggy.')
+    second = save_moon('Bertha again.')
+    edits = [
+        {'reading_id': first, 'current': 'Foggy.', 'reflection': 'Foggy. #moon'},
+        {'reading_id': second, 'current': 'Bertha again.', 'reflection': 'Bertha again.'},
+    ]
+
+    preview = call_json('bulk_edit_reflections', {'edits': edits, 'dry_run': True})
+
+    assert preview['saved'] is False
+    assert preview['changes'] == [{'reading_id': first, 'before': 'Foggy.', 'after': 'Foggy. #moon'}]
+    assert preview['unchanged'] == [second]
+    assert sorted(r['entries'][0]['body'] for r in call_json('get_readings', {})) == ['Bertha again.', 'Foggy.']
+
+
+# Without dry_run every edit is saved, and an edit that changes nothing leaves its updated_at alone.
+def test_bulk_edit_saves_and_skips_unchanged(empty_journal):
+    first = save_moon('Foggy.')
+    second = save_moon('Bertha again.')
+    no_reflection = save_moon()
+
+    result = call_json('bulk_edit_reflections', {'edits': [
+        {'reading_id': first, 'current': 'Foggy.', 'reflection': 'Foggy. #moon'},
+        {'reading_id': second, 'current': 'Bertha again.', 'reflection': 'Bertha again.'},
+        {'reading_id': no_reflection, 'current': '', 'reflection': 'Written later.'},
+    ]})
+    entries = {r['id']: r['entries'][0] for r in call_json('get_readings', {})}
+
+    assert result == {'saved': True, 'changed': [first, no_reflection], 'unchanged': [second]}
+    assert entries[first]['body'] == 'Foggy. #moon'
+    assert entries[first]['updated_at'] is not None
+    assert entries[second]['updated_at'] is None
+    assert entries[no_reflection]['body'] == 'Written later.'
+
+
+# A reflection changed after it was read stops the whole batch: nothing is saved, and the error says which.
+def test_bulk_edit_is_all_or_nothing(empty_journal):
+    first = save_moon('Foggy.')
+    second = save_moon('Bertha again.')
+    call('edit_reflection', {'reading_id': second, 'reflection': 'Changed in the app.'})
+
+    result = call('bulk_edit_reflections', {'edits': [
+        {'reading_id': first, 'current': 'Foggy.', 'reflection': 'Foggy. #moon'},
+        {'reading_id': second, 'current': 'Bertha again.', 'reflection': 'Bertha again. #moon'},
+    ]})
+
+    assert result.is_error
+    assert 'Nothing was saved' in result.content[0].text
+    assert f"{second}: changed since it was read; it now says 'Changed in the app.'" in result.content[0].text
+    assert sorted(r['entries'][0]['body'] for r in call_json('get_readings', {})) == ['Changed in the app.', 'Foggy.']
+
+
+# Someone else's reading, or no such id, is "no such reading" and stops the batch too.
+def test_bulk_edit_only_your_own(empty_journal, monkeypatch):
+    mine = save_moon('Foggy.')
+    monkeypatch.setattr('server.current_user', lambda: 'someone-else')
+
+    result = call('bulk_edit_reflections', {'edits': [
+        {'reading_id': mine, 'current': 'Foggy.', 'reflection': 'Mine now.'},
+        {'reading_id': 'not-a-uuid', 'current': '', 'reflection': 'Nope.'},
+    ]})
+
+    assert result.is_error
+    assert f'{mine}: no reading with this id' in result.content[0].text
+    assert 'not-a-uuid: no reading with this id' in result.content[0].text
+
+
+def test_bulk_edit_bad_input(empty_journal):
+    reading = save_moon('Foggy.')
+    twice = [{'reading_id': reading, 'current': 'Foggy.', 'reflection': 'A'}, {'reading_id': reading, 'current': 'Foggy.', 'reflection': 'B'}]
+    tools = {tool.name: tool for tool in ask(lambda client: client.list_tools()).tools}
+
+    assert 'More than once: ' + reading in call('bulk_edit_reflections', {'edits': twice}).content[0].text
+    assert call('bulk_edit_reflections', {'edits': []}).is_error
+    assert tools['bulk_edit_reflections'].annotations.destructive_hint

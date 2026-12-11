@@ -17,6 +17,7 @@ The app is also a vehicle for learning: Vite + React + TypeScript, Supabase (Pos
 - No em dashes in docs or UI copy.
 - I'm on Windows with PowerShell. Give commands that work there.
 - Git: branch plus PR for changes.
+- No Claude attribution in commits or PRs: no Co-Authored-By, "Generated with Claude Code" or session links.
 - This is a learning project. Each step gets a section in `STEPS.md`: what was done, the commands, and why.
 - Access (levels, permissions, circles) is designed in `ACCESS.md`. Build against it; it mirrors where speak_friend and the country dashboard are heading.
 

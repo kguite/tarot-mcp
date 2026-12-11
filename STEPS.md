@@ -1064,6 +1064,29 @@ was the only file whose job changed.
 - **Run the server from the venv.** The laptop's API was running on conda's Python, which doesn't
   have psycopg.
 
+## 28. Claude as a connector: a second API for the /mcp address
+
+Adding `https://tarot-api-5c7k.onrender.com/mcp` as a custom connector in claude.ai failed with
+"wasn't connected" and no reason. Auth0's Monitoring > Logs had it: a Failed Login, "Service not
+found".
+
+- **Why.** Claude asks Auth0 for a token for the address it connected to, `/mcp` included (the
+  `resource` our server reports at `/.well-known/oauth-protected-resource/mcp`). Our API in Auth0 is
+  `https://tarot-api-5c7k.onrender.com`, no `/mcp`. Auth0 matches identifiers exactly, so it found
+  no such API. The app never hit this: it names the API itself (`audience` in `src/lib/auth.ts`).
+- **The fix in Auth0.** A second API with identifier `https://tarot-api-5c7k.onrender.com/mcp`
+  (identifiers can't be renamed), with the Claude application allowed on it.
+- **The fix in code.** `auth.py` accepts tokens for either API: `MCP_AUDIENCE`, and PyJWT's
+  `audience` takes a list. One new test signs a token for the `/mcp` API and checks it passes.
+- **Why not report the address without `/mcp`?** The MCP spec says the `resource` a server reports
+  must be the URL the client connected to, and clients may refuse a mismatch.
+- **Claude needs a Client ID.** The tenant has no dynamic registration, so claude.ai can't register
+  itself: the connector's Advanced settings take the Client ID and Secret of an Auth0 application
+  with `https://claude.ai/api/mcp/auth_callback` in its Allowed Callback URLs. Without them it fails
+  before ever reaching Auth0.
+- **A connector loads when a session starts**, so a Claude Code session opened before connecting
+  doesn't see it.
+
 ## Next
 
 - Journal: sort and group (newest or oldest first, by day or month), and filter by spread or by a
@@ -1071,8 +1094,6 @@ was the only file whose job changed.
 - New symbols for things spots show but no symbol names (field, branch, snail, beach), so the
   "In this picture" chips light up for them too
 - Trim `get_card`'s reply: measure it, cut what Claude doesn't need, measure again
-- Add the API's `/mcp` URL in Claude as a connector and log in through Auth0 from Claude (find out
-  how claude.ai registers itself with Auth0 first: dynamic registration or a client id)
 - Our own Google keys in Auth0, so "Continue with Google" works
 - Explore the data through the tools and adjust the shape
 - Read the new card text in use and fix what sounds off (the first draft of 450 pieces)
